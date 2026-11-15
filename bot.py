@@ -2242,6 +2242,9 @@ def _is_transient_download_failure(output: str, *, webpage_fallback: bool = Fals
         or any(signal in lowered for signal in TLS_FAILURE_SIGNALS)
     ):
         return False
+    # Facebook intermittently serves a page yt-dlp can't parse; the same reel extracts fine on a later try.
+    if "[facebook]" in lowered and "cannot parse data" in lowered:
+        return True
     return webpage_fallback or any(
         phrase.lower() in lowered for phrase in DEFINITE_TRANSIENT_FAILURE_PHRASES
     )

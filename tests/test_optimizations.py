@@ -3426,6 +3426,14 @@ def test_s18_rate_limit_is_transient_error_not_novideo(monkeypatch, tmp_path, ki
 
 
 @pytest.mark.parametrize("kind", ["video", "audio", "clip", "gif"])
+def test_s18_facebook_cannot_parse_data_is_transient(monkeypatch, tmp_path, kind):
+    out = "ERROR: [facebook] 10154609369911509: Cannot parse data; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues"
+    _, log_text = _s18_run(monkeypatch, tmp_path, kind, 1, out)
+    assert "[NOVIDEO]" not in log_text
+    assert f"[ERROR] {TRANSIENT_MESSAGE}" in log_text
+
+
+@pytest.mark.parametrize("kind", ["video", "audio", "clip", "gif"])
 def test_s18_generic_unable_to_download_webpage_is_transient(monkeypatch, tmp_path, kind):
     out = "ERROR: Unable to download webpage: <urlopen error [Errno -3] Temporary failure in name resolution>"
     _, log_text = _s18_run(monkeypatch, tmp_path, kind, 1, out)

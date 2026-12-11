@@ -230,7 +230,7 @@ def test_instagram_link_discord_callback_wiring(monkeypatch, entrypoint):
 
     asyncio.run(run())
     forbidden.assert_not_awaited()
-    assert events == ([("add", "\u23f3"), ("remove", "\u23f3"), ("send", expected), ("delete", None)]
+    assert events == ([("add", "\u23f3"), ("remove", "\u23f3"), ("send", "<@12345> posted:\n" + expected), ("delete", None)]
                       if entrypoint == "message" else [("send", expected)])
 
 
@@ -1099,3 +1099,68 @@ def test_load_ytdlp_json_skips_log_noise_and_extra_objects():
 
     assert _load_ytdlp_json("no json here") is None
     assert _load_ytdlp_json("[1, 2, 3]") is None
+
+
+def test_reddit_gif_repost_keeps_credit_and_comment():
+    events = []
+    message = FakeMessage(events)
+
+    result = asyncio.run(
+        send_reddit_gif_repost(message, "https://i.redd.it/isd965xyhwsf1.gif", "<@1> posted: lol")
+    )
+
+    assert result is True
+    assert events == [
+        ("send", "<@1> posted: lol\nhttps://i.redd.it/isd965xyhwsf1.gif"),
+        ("delete", None),
+    ]
+
+
+def test_instagram_link_rewrite_keeps_credit_and_comment():
+    events = []
+    message = FakeMessage(events)
+
+    result = asyncio.run(
+        bot.send_instagram_link_rewrite(
+            message, INSTAGRAM_LINK_REEL, "[INSTAGRAM_LINK]\n[NOVIDEO]", "Sin: check this"
+        )
+    )
+
+    assert result is True
+    assert events == [
+        ("send", "Sin: check this\n" + INSTAGRAM_LINK_REEL.replace("www.instagram.com", "oginstagram.com")),
+        ("delete", None),
+    ]
+
+
+def test_attributed_link_reports_sent_message_to_on_sent():
+    sent_message = object()
+    seen = []
+
+    class Channel:
+        async def send(self, content=None, **kwargs):
+            return sent_message
+
+    async def on_sent(sent):
+        seen.append(sent)
+
+    message = SimpleNamespace(channel=Channel())
+    asyncio.run(bot.send_attributed_link(message, "https://vxreddit.com/r/x/comments/y/", "<@1> posted:", on_sent))
+    assert seen == [sent_message]
+
+
+def test_reddit_gif_repost_registers_sent_message():
+    events, seen = [], []
+
+    class Channel(FakeChannel):
+        async def send(self, content=None, **kwargs):
+            await super().send(content, **kwargs)
+            return "sent"
+
+    async def on_sent(sent):
+        seen.append(sent)
+
+    message = FakeMessage(events)
+    message.channel = Channel(events)
+    assert asyncio.run(send_reddit_gif_repost(message, "https://i.redd.it/a.gif", "<@1> posted:", on_sent))
+    assert seen == ["sent"]

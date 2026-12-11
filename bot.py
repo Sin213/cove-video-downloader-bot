@@ -26,7 +26,7 @@ from pathlib import Path
 from time import monotonic, time
 from urllib.parse import parse_qsl, urlencode, unquote, urlparse, urlsplit, urlunparse
 from dotenv import load_dotenv
-from cove_attribution import friend_post_content, friend_target_post_content
+from cove_attribution import friend_post_content, friend_target_post_content, with_attribution
 
 load_dotenv()
 
@@ -1391,12 +1391,30 @@ def rewrite_instagram_link_url(url: str, log_text: str) -> str | None:
     return None
 
 
-async def send_instagram_link_rewrite(message: discord.Message, url: str, log_text: str) -> bool:
+_NO_PING = discord.AllowedMentions(users=False, everyone=False, roles=False)
+
+
+async def send_attributed_link(
+    message: discord.Message, url: str, content: str | None = None, on_sent=None
+):
+    """Post a rewritten link, crediting the original poster and keeping their comment."""
+    if not content:
+        sent = await message.channel.send(url)
+    else:
+        sent = await message.channel.send(with_attribution(content, url), allowed_mentions=_NO_PING)
+    if on_sent is not None and sent is not None:
+        await on_sent(sent)
+    return sent
+
+
+async def send_instagram_link_rewrite(
+    message: discord.Message, url: str, log_text: str, content: str | None = None, on_sent=None
+) -> bool:
     rewritten = rewrite_instagram_link_url(url, log_text)
     if not rewritten:
         return False
     try:
-        await message.channel.send(rewritten)
+        await send_attributed_link(message, rewritten, content, on_sent)
     except discord.HTTPException as e:
         log.warning("[cove] Failed to send Instagram link rewrite: %s", e)
         return False
@@ -1409,18 +1427,23 @@ async def send_instagram_link_rewrite(message: discord.Message, url: str, log_te
     return True
 
 
-async def send_instagram_image_rewrite(message: discord.Message, url: str, log_text: str) -> bool:
+async def send_instagram_image_rewrite(
+    message: discord.Message, url: str, log_text: str, content: str | None = None, on_sent=None
+) -> bool:
     rewritten = rewrite_instagram_image_url(url, log_text)
     if not rewritten:
         return False
     posted_gallery = False
     try:
-        posted_gallery = await send_instagram_gallery(message, url)
+        if content:
+            posted_gallery = await send_instagram_gallery(message, url, content=content, on_sent=on_sent)
+        else:
+            posted_gallery = await send_instagram_gallery(message, url)
     except Exception as e:
         log.warning("[instagram-gallery] Unexpected gallery failure (%s) for %s", e, url)
     if not posted_gallery:
         try:
-            await message.channel.send(rewritten)
+            await send_attributed_link(message, rewritten, content, on_sent)
         except discord.HTTPException as e:
             log.warning("[cove] Failed to send Instagram image/text rewrite: %s", e)
             return False
@@ -1503,14 +1526,16 @@ def reddit_image_url_from_log(log_text: str) -> str | None:
     return None
 
 
-async def send_reddit_gif_repost(message: discord.Message, url: str) -> bool:
+async def send_reddit_gif_repost(
+    message: discord.Message, url: str, content: str | None = None, on_sent=None
+) -> bool:
     if message.guild and message.guild.me:
         perms = message.channel.permissions_for(message.guild.me)
         if not perms.embed_links:
             log.warning("[cove] Cannot repost Reddit GIF without Embed Links permission in #%s.", message.channel)
             return False
     try:
-        await message.channel.send(url)
+        await send_attributed_link(message, url, content, on_sent)
     except discord.HTTPException as e:
         log.warning("[cove] Failed to repost Reddit GIF URL: %s", e)
         return False
@@ -2852,7 +2877,9 @@ async def _send_image_gallery_files(
     return sent_messages if sent_messages else None
 
 
-async def send_instagram_gallery(message: discord.Message, url: str) -> bool:
+async def send_instagram_gallery(
+    message: discord.Message, url: str, content: str | None = None, on_sent=None
+) -> bool:
     image_urls = await fetch_instagram_gallery_image_urls(url)
     if not image_urls:
         return False
@@ -2862,7 +2889,11 @@ async def send_instagram_gallery(message: discord.Message, url: str) -> bool:
         image_urls,
         headers={"User-Agent": YT_DLP_UA},
         log_prefix=f"[instagram-gallery] {url} -",
+        content=content,
     )
+    if sent and on_sent is not None:
+        for sent_message in sent:
+            await on_sent(sent_message)
     return bool(sent)
 
 
@@ -5060,6 +5091,28 @@ class CoveBot(discord.Client):
         extra_mentions = extract_extra_mentions(message.content)
         mention_names  = {user.id: user.display_name for user in message.mentions}
 
+        if friend_mode:
+            attribution = friend_target_post_content(extra_mentions, mention_names)
+            if not attribution:
+                attribution = friend_post_content(display_name, extra_mentions)
+        else:
+            attribution = f"<@{author_id}> posted:"
+            if extra_mentions:
+                attribution += f" {extra_mentions}"
+
+        async def register_rewrite_post(sent):
+            """Same follow-ups as a video post: friend replies relay, main-server poster gets the delete reaction."""
+            if friend_mode:
+                prune_friend_posts()
+                _friend_posts[sent.id] = (author_id, monotonic() + FRIEND_POST_TTL_SECONDS)
+                return
+            prune_deletable()
+            _deletable[sent.id] = (author_id, monotonic() + DELETE_TTL_SECONDS)
+            try:
+                await sent.add_reaction("❌")
+            except discord.HTTPException:
+                pass
+
         async def on_success(filepath: str):
             try:
                 await message.remove_reaction("\u23f3", self.user)
@@ -5118,14 +5171,18 @@ class CoveBot(discord.Client):
                 await message.remove_reaction("\u23f3", self.user)
             except discord.HTTPException:
                 pass
-            if await send_instagram_link_rewrite(message, url, log_text):
+            if await send_instagram_link_rewrite(
+                message, url, log_text, attribution, register_rewrite_post
+            ):
                 return
-            if await send_instagram_image_rewrite(message, url, log_text):
+            if await send_instagram_image_rewrite(
+                message, url, log_text, attribution, register_rewrite_post
+            ):
                 return
             vx_url = reddit_vxreddit_url_from_log(log_text)
             if vx_url:
                 try:
-                    await message.channel.send(vx_url)
+                    await send_attributed_link(message, vx_url, attribution, register_rewrite_post)
                 except discord.HTTPException as e:
                     log.warning("[cove] Failed to send vxreddit rewrite: %s", e)
                 else:
@@ -5136,7 +5193,7 @@ class CoveBot(discord.Client):
                 return
             reddit_gif_url = reddit_gif_url_from_log(log_text)
             if reddit_gif_url:
-                await send_reddit_gif_repost(message, reddit_gif_url)
+                await send_reddit_gif_repost(message, reddit_gif_url, attribution, register_rewrite_post)
                 return
             gallery_urls = reddit_gallery_urls_from_log(log_text)
             if gallery_urls:
@@ -5171,7 +5228,7 @@ class CoveBot(discord.Client):
                     vx_url = replace_hostname(url, "vxreddit.com")
                     log.info("[cove] Gallery send failed, falling back to vxreddit rewrite: %s", vx_url)
                     try:
-                        await message.channel.send(vx_url)
+                        await send_attributed_link(message, vx_url, attribution, register_rewrite_post)
                     except discord.HTTPException as e:
                         log.warning("[cove] Failed to send vxreddit fallback: %s", e)
                     else:

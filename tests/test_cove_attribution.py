@@ -1,4 +1,4 @@
-from cove_attribution import friend_post_content, friend_target_post_content
+from cove_attribution import friend_post_content, friend_target_post_content, with_attribution
 
 
 def test_friend_post_content_keeps_plain_message_after_poster():
@@ -40,3 +40,14 @@ def test_friend_target_post_content_omits_original_poster():
 
 def test_friend_target_post_content_plain_text_without_mention():
     assert friend_target_post_content("this u Eat Hat", {}) == "this u Eat Hat"
+
+
+def test_with_attribution_puts_credit_and_comment_above_link():
+    assert (
+        with_attribution("<@1> posted: haha we banned them", "https://vxreddit.com/r/x/comments/y/")
+        == "<@1> posted: haha we banned them\nhttps://vxreddit.com/r/x/comments/y/"
+    )
+
+
+def test_with_attribution_without_content_is_bare_link():
+    assert with_attribution("  ", "https://vxreddit.com/r/x/comments/y/") == "https://vxreddit.com/r/x/comments/y/"

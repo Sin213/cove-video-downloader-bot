@@ -44,3 +44,11 @@ def friend_target_post_content(text: str, mention_names: dict[int, str]) -> str:
     if message:
         return f"{prefix}: {message}"
     return prefix
+
+
+def with_attribution(content: str, url: str) -> str:
+    """Put the poster credit and their comment above a rewritten link so it still embeds."""
+    content = content.strip()
+    if not content:
+        return url
+    return f"{content}\n{url}"
